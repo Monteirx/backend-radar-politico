@@ -15,8 +15,6 @@ async def signup(
 ):
     """Cria um novo usuário no Supabase Auth."""
     try:
-        # --- CORRIGIDO ---
-        # A chamada auth.sign_up É SÍNCRONA, por isso removemos o 'await'
         user = supabase.auth.sign_up({
             "email": user_data.email,
             "password": user_data.password
@@ -35,10 +33,7 @@ async def login(
     user_data: UserLogin,
     supabase: Client = Depends(get_supabase_client)
 ):
-    """Autentica um usuário e retorna um token JWT."""
     try:
-        # --- CORRIGIDO ---
-        # A chamada auth.sign_in_with_password TAMBÉM É SÍNCRONA
         session = supabase.auth.sign_in_with_password({
             "email": user_data.email,
             "password": user_data.password

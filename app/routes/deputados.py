@@ -45,12 +45,13 @@ async def listar_deputados(
     pagina: int = Query(1, ge=1),
     itens: int = Query(20, ge=1, le=100),
     nome: Optional[str] = Query(None),
-    client: CamaraAPIClient = Depends(get_camara_client)
+    client: CamaraAPIClient = Depends(get_camara_client),
+    repo: DeputadoRepository = Depends(get_deputado_repository)
 ):
     cache_key = get_cache_key("deputados", pagina=pagina, itens=itens, nome=nome)
     
     if cache_key in lists_cache:
-        logger.info(f"Cache hit para {cache_key}")
+        logger.info(f"Cache hit (RAM) para {cache_key}")
         cached_data = lists_cache[cache_key]
         return PaginatedResponse(**cached_data)
     
@@ -63,6 +64,22 @@ async def listar_deputados(
         )
         
         dados_raw = response.get("dados", [])
+        
+        for d in dados_raw:
+            try:
+                deputado_parcial = {
+                    "id": d.get("id"),
+                    "nome": d.get("nome"),
+                    "sigla_partido": d.get("siglaPartido"),
+                    "sigla_uf": d.get("siglaUf"),
+                    "url_foto": d.get("urlFoto"),
+                    "last_fetched_at": "2000-01-01T00:00:00" 
+                }
+                await repo.save_deputado(deputado_parcial)
+            except Exception as e:
+                logger.warning(f"Erro ao salvar cache parcial do deputado {d.get('id')}: {e}")
+        # --------------------------------------------
+
         dados = [
             DeputadoResponse(
                 id=d.get("id"),
@@ -76,9 +93,6 @@ async def listar_deputados(
         
         links = response.get("links", [])
         total = None
-        for link in links:
-            if link.get("rel") == "last":
-                pass
         
         result = {
             "dados": [d.model_dump() for d in dados],
@@ -104,13 +118,11 @@ async def obter_deputado(
     repo: DeputadoRepository = Depends(get_deputado_repository)
 ):
     
-    # 1. TENTA BUSCAR NO BANCO DE DADOS (NOSSO CACHE PERSISTENTE)
     deputado_db = await repo.get_deputado_by_id(deputado_id)
     
     if deputado_db:
         logger.info(f"Cache hit no DB para deputado {deputado_id}")
         
-        # Verifica se o cache está "fresco"
         last_fetched = datetime.fromisoformat(deputado_db['last_fetched_at'])
         is_stale = (datetime.now(timezone.utc) - last_fetched) > timedelta(hours=CACHE_DURATION_HOURS)
         
@@ -120,42 +132,34 @@ async def obter_deputado(
         
         logger.info("Cache vencido. Buscando na API...")
 
-    # 2. CACHE MISS (ou vencido): BUSCA NA API EXTERNA
     try:
         logger.info(f"Cache miss para deputado {deputado_id}. Buscando na API.")
         deputado_data_api = await client.obter_deputado(deputado_id)
         if not deputado_data_api:
             raise HTTPException(status_code=404, detail="Deputado não encontrado")
         
-       # 3. MAPEIA E SALVA NO BANCO
-        # Pega os objetos aninhados de forma segura
         status = deputado_data_api.get("ultimoStatus", {})
         gabinete = status.get("gabinete", {})
 
         deputado_para_salvar = {
-            # Campos do nível superior
             "id": deputado_data_api.get("id"),
             "data_nascimento": deputado_data_api.get("dataNascimento"),
             "escolaridade": deputado_data_api.get("escolaridade"),
             "municipio_nascimento": deputado_data_api.get("municipioNascimento"),
              "uf_nascimento": deputado_data_api.get("ufNascimento"),
 
-            # Campos aninhados em 'ultimoStatus'
             "nome": status.get("nome"),
             "sigla_partido": status.get("siglaPartido"),
             "sigla_uf": status.get("siglaUf"),
             "url_foto": status.get("urlFoto"),
 
-            # Campo aninhado em 'ultimoStatus.gabinete'
              "email": gabinete.get("email"),
 
-            # Nosso timestamp
              "last_fetched_at": datetime.now(timezone.utc).isoformat()
  }
         
         await repo.save_deputado(deputado_para_salvar)
         
-        # 4. RETORNA A RESPOSTA
         return DeputadoDetalhadoResponse(**deputado_para_salvar)
         
     except CamaraAPIError as e:
@@ -182,7 +186,6 @@ async def obter_despesas_deputado(
         return DespesasDeputadoResponse(**cached_data)
     
     try:
-        # Precisamos dos dados do deputado para pegar o nome
         deputado_data = await client.obter_deputado(deputado_id)
         if not deputado_data:
             raise HTTPException(status_code=404, detail="Deputado não encontrado")
@@ -195,7 +198,6 @@ async def obter_despesas_deputado(
             for d in despesas
         )
         
-        # O import do DespesaResponse estava dentro da função no seu código original
         from app.models.schemas import DespesaResponse
         despesas_normalizadas = [
             DespesaResponse(
